@@ -22,7 +22,7 @@ foreach($name in @('obs','obs-frontend-api')) {
   & (Join-Path $tools 'lib.exe') /nologo "/def:$def" /machine:x64 "/out:$sdk/$name.lib"
   if ($LASTEXITCODE) { throw 'Import library generation failed' }
 }
-$ort=Join-Path $root '.deps/ort/onnxruntime-win-x64-1.20.1/lib/onnxruntime.dll'
+$ort=Join-Path $root '.deps/ort-1.20.1/runtimes/win-x64/native/onnxruntime.dll'
 if (!(Test-Path -LiteralPath $ort)) { throw 'Download dependencies first' }
 @('LIBRARY owcs-onnxruntime.dll','EXPORTS','OrtGetApiBase') | Set-Content -LiteralPath (Join-Path $sdk 'owcs-onnxruntime.def') -Encoding ascii
 & (Join-Path $tools 'lib.exe') /nologo "/def:$sdk/owcs-onnxruntime.def" /machine:x64 "/out:$sdk/owcs-onnxruntime.lib"

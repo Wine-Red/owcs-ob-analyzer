@@ -5,7 +5,7 @@ $deps=Join-Path $root '.deps'
 New-Item -ItemType Directory -Force $deps | Out-Null
 $baseline=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'obs-baseline.json') -Raw | ConvertFrom-Json
 $items=@($baseline.downloads)+@(
-  @{name='ort';file='ort.zip';url='https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-win-x64-1.20.1.zip';sha='78d447051e48bd2e1e778bba378bec4ece11191c9e538cf7b2c4a4565e8f5581';ready='ort/onnxruntime-win-x64-1.20.1/include/onnxruntime_cxx_api.h'},
+  @{name='ort-1.20.1';file='Microsoft.ML.OnnxRuntime.1.20.1.zip';url='https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.20.1/microsoft.ml.onnxruntime.1.20.1.nupkg';sha='9c32108e9a1c78b090a95c2a219f244dd5f067d4caf68fb0f967103f3f20839c';ready='ort-1.20.1/runtimes/win-x64/native/onnxruntime.dll'},
   @{name='opencv';file='opencv.exe';url='https://github.com/opencv/opencv/releases/download/4.10.0/opencv-4.10.0-windows.exe';sha='bff38466091c313dac21a0b73eea8278316a89c1d434c6f0b10697e087670168';ready='opencv/opencv/build/x64/vc16/lib/OpenCVConfig.cmake'}
 )
 # Always link against the baseline runtime. ObsPath selects only the test host.
