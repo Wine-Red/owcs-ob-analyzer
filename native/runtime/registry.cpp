@@ -18,9 +18,18 @@ QStringList Registry::roster() const {
   QMutexLocker lock(&mutex_);
   return roster_;
 }
+void Registry::Entry::resetSession() {
+  reset.lastSessionReset = ++reset.generation;
+  seen = reset.after = monotonicMs();
+  snapshot = {};
+}
 void Registry::setRoster(QStringList names) {
   QMutexLocker lock(&mutex_);
+  if (roster_ == names)
+    return;
   roster_ = std::move(names);
+  for (auto &entry : entries_)
+    entry.resetSession();
 }
 ResetToken Registry::resetToken(const QString &id) const {
   QMutexLocker lock(&mutex_);
@@ -31,13 +40,13 @@ bool Registry::clear(const QString &id, ClearScope scope) {
   auto it = entries_.find(id);
   if (it == entries_.end())
     return false;
+  if (scope == ClearScope::AllData) {
+    it->resetSession();
+    return true;
+  }
   ++it->reset.generation;
   it->reset.after = monotonicMs();
-  if (scope == ClearScope::AllData) {
-    it->reset.lastSessionReset = it->reset.generation;
-    it->snapshot = {};
-    it->seen = it->reset.after;
-  } else if (it->snapshot.value("type") == "state.snapshot") {
+  if (it->snapshot.value("type") == "state.snapshot") {
     // The dock and API must reflect the click even if the source has stopped.
     const QJsonObject unknown{
         {"id", QJsonValue::Null}, {"selection", "unknown"}, {"name_zhCN", QJsonValue::Null}};

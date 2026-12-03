@@ -57,8 +57,17 @@ async def main():
         async def state():
             async with http.get(API + '/v1/state') as response:
                 return await response.json()
+        rosters = json.loads((ROOT / 'tests/data/scoreboard/fixture-rosters.json').read_text(encoding='utf8'))
+        row_names = rosters['perks']
+        async def fixture_state():
+            # Fixture labels use physical row order. The public API uses stable player order.
+            snapshot = await state()
+            if 'players' in snapshot:
+                positions = {name: i for i, name in enumerate(row_names)}
+                snapshot['players'] = sorted(snapshot['players'], key=lambda p: positions.get(p['display_name'], len(positions)))
+            return snapshot
         for _ in range(100):
-            s = await state()
+            s = await fixture_state()
             if (s.get('panel_visible') and len(s['players']) == 10
                     and s['players'][0]['stats']['damage'] == 4350
                     and [p['ultimate_charge'] for p in s['players']] == expected['perks']['charge']
@@ -71,7 +80,7 @@ async def main():
         jsonschema.validate(s, schema)
         assert s['schema_version'] == '4.0'
         assert not {'source', 'hud', 'recognition', 'players_by_id', 'player_order', 'retained_players'} & s.keys()
-        assert len({p['player_id'] for p in s['players']}) == len(s['players'])
+        assert [p['display_name'] for p in s['players']] == row_names, s
         assert [p['ultimate_charge'] for p in s['players']] == expected['perks']['charge']
         assert [p['hero'] for p in s['players']] == initial_heroes
         after = await screenshot()
@@ -86,7 +95,7 @@ async def main():
             jsonschema.validate(first, schema)
             jsonschema.validate(second, schema)
             assert first['stream_id'] == second['stream_id'] == s['stream_id']
-            assert second['players'][1]['ultimate_ready'] is True
+            assert next(p for p in second['players'] if p['display_name'] == row_names[1])['ultimate_ready'] is True
         # Exercise a different OBS source implementation through a short media file.
         movie = OUT / 'scoreboard-fixture.mp4'
         writer = cv2.VideoWriter(str(movie), cv2.VideoWriter_fourcc(*'mp4v'), 10, (1600,1000))
@@ -108,7 +117,7 @@ async def main():
         await request('RemoveInput', inputName='MediaFixture')
         # Names are sampled one row per recognition cycle.
         await asyncio.sleep(9)
-        s = await state()
+        s = await fixture_state()
         (OUT / 'native-obs-state.json').write_text(json.dumps(s, ensure_ascii=False, indent=2), encoding='utf8')
         # Searching a scene without the HUD must keep both input and analysis moving.
         negative = cv2.imread(str(ROOT / 'tests/data/scoreboard/hud.png'))
@@ -119,7 +128,7 @@ async def main():
         samples = []
         for _ in range(20):
             await asyncio.sleep(.2)
-            samples.append(await state())
+            samples.append(await fixture_state())
         (OUT / 'no-hud-timing.json').write_text(json.dumps([
             {k: x.get(k) for k in ['status', 'sequence', 'observed_at', 'panel_visible']}
             for x in samples], indent=2), encoding='utf8')
@@ -131,13 +140,13 @@ async def main():
         async def new_match(file):
             # These fixtures are from different matches. Explicitly reset the
             # session; identity protection must not silently replace unread names.
-            previous_session = (await state()).get('session_id')
+            previous_session = (await fixture_state()).get('session_id')
             await request('SetSourceFilterSettings', sourceName='Fixture', filterName='Analyzer', filterSettings={'enabled': False})
             # OBS applies source settings asynchronously. Wait for the worker's
             # acknowledgment, otherwise false/true updates can be coalesced.
             for _ in range(100):
                 await asyncio.sleep(.1)
-                if (await state()).get('status') == 'stopped': break
+                if (await fixture_state()).get('status') == 'stopped': break
             else:
                 raise AssertionError('Worker did not acknowledge disabled filter')
             await request('SetInputSettings', inputName='Fixture', inputSettings={'file': str(file)})
@@ -145,24 +154,25 @@ async def main():
             await request('SetSourceFilterSettings', sourceName='Fixture', filterName='Analyzer', filterSettings={'enabled': True})
             for _ in range(50):
                 await asyncio.sleep(.2)
-                current = await state()
+                current = await fixture_state()
                 if current.get('status') == 'online' and current.get('session_id') != previous_session:
                     return
-            failure = {'state': await state(), 'filter': await request('GetSourceFilter', sourceName='Fixture', filterName='Analyzer'),
+            failure = {'state': await fixture_state(), 'filter': await request('GetSourceFilter', sourceName='Fixture', filterName='Analyzer'),
                        'input': await request('GetInputSettings', inputName='Fixture')}
             (OUT / 'reset-failure.json').write_text(json.dumps(failure,ensure_ascii=False,indent=2),encoding='utf8')
             raise AssertionError(('New match did not start a new session', failure['state'].get('status'), str(file)))
         await request('SetInputSettings', inputName='Fixture', inputSettings={'file': str(ROOT / 'tests/data/scoreboard/live-new-heroes-hud.png')})
         for _ in range(50):
             await asyncio.sleep(.2)
-            live_hud = await state()
+            live_hud = await fixture_state()
             if live_hud['status'] == 'online' and not live_hud['panel_visible']: break
         assert live_hud['status'] == 'online' and not live_hud['panel_visible']
+        row_names = rosters['tournament']
         await new_match(ROOT / 'tests/data/scoreboard/header-touching-portrait.png')
         live_charge = [24,35,42,31,27,33,40,53,35,25]
         for _ in range(50):
             await asyncio.sleep(.2)
-            live_panel = await state()
+            live_panel = await fixture_state()
             if (live_panel['panel_visible'] and len(live_panel['players']) == 10 and
                     [p['ultimate_charge'] for p in live_panel['players']] == live_charge): break
         assert live_panel['panel_visible']
@@ -177,7 +187,7 @@ async def main():
                 for i, p in enumerate(rows))
         for _ in range(150):
             await asyncio.sleep(.2)
-            stability = await state()
+            stability = await fixture_state()
             if (stats_match(stability) and (stability['players'][6]['perks']['minor'] or {}).get('id') == 'Ulterior Motive'
                     and all(p['presence_status'] == 'present' for p in stability['players'])): break
         assert stats_match(stability), [('row', i, p['stats']) for i, p in enumerate(stability['players'])]
@@ -192,7 +202,7 @@ async def main():
         await request('SetInputSettings', inputName='Fixture', inputSettings={'file': str(negative_path)})
         for _ in range(75):
             await asyncio.sleep(.2)
-            gap = await state()
+            gap = await fixture_state()
             if gap['status'] == 'online' and not gap['panel_visible']: break
         assert not gap['panel_visible'], gap
         await request('SetInputSettings', inputName='Fixture', inputSettings={'file': str(ROOT / 'tests/data/scoreboard/stability-connected-digits.png')})
@@ -212,20 +222,20 @@ async def main():
             return True
         for _ in range(75):
             await asyncio.sleep(.2)
-            connected = await state()
+            connected = await fixture_state()
             if connected_match(connected): break
         assert connected_match(connected), connected
         (OUT / 'connected-obs-state.json').write_text(json.dumps(connected,ensure_ascii=False,indent=2),encoding='utf8')
         await request('SetInputSettings', inputName='Fixture', inputSettings={'file': str(ROOT / 'tests/data/scoreboard/unselected-hud.png')})
         for _ in range(75):
             await asyncio.sleep(.2)
-            preselection_hud = await state()
+            preselection_hud = await fixture_state()
             if preselection_hud['status'] == 'online' and not preselection_hud['panel_visible']: break
         assert not preselection_hud['panel_visible'], preselection_hud
         await new_match(ROOT / 'tests/data/scoreboard/unselected-panel.png')
         for _ in range(75):
             await asyncio.sleep(.2)
-            preselection = await state()
+            preselection = await fixture_state()
             if (preselection['panel_visible'] and len(preselection['players']) == 10 and
                     all(p.get('hero_selection') == 'unselected' for p in preselection['players']) and
                     preselection['players'][0]['stats']['damage'] == 5514): break
@@ -241,7 +251,7 @@ async def main():
         await new_match(ROOT / 'tests/data/scoreboard/stability-connected-digits.png')
         for _ in range(75):
             await asyncio.sleep(.2)
-            selected = await state()
+            selected = await fixture_state()
             if connected_match(selected, history=False): break
         assert connected_match(selected, history=False), selected
         await new_match(ROOT / 'tests/data/interruptions/disconnected.png')
@@ -252,15 +262,16 @@ async def main():
                     and all(p['presence_status'] == 'present' for p in disconnected['players'])): break
         assert disconnected['panel_visible'] and len(disconnected['players']) == 9, disconnected
         assert all(p['display_name'] for p in disconnected['players'][:9]), disconnected
-        expected_names = ['支援1', '支援2', '输出1', '输出2', '重装1', '支援3', '输出3', '输出4', '重装2']
-        assert [p['display_name'] for p in disconnected['players'][:9]] == expected_names, disconnected
+        expected_names = rosters['disconnected']
+        first_order = [p['display_name'] for p in disconnected['players']]
+        assert set(first_order) == set(expected_names), disconnected
         identity_samples = []
         # Cross at least two periodic OCR verification intervals in real OBS.
         for _ in range(55):
             await asyncio.sleep(.2)
             sample = await state()
-            assert [p['display_name'] for p in sample['players'][:9]] == expected_names, sample
-            identity_samples.append({'sequence': sample['sequence'], 'names': expected_names})
+            assert [p['display_name'] for p in sample['players']] == first_order, sample
+            identity_samples.append({'sequence': sample['sequence'], 'names': first_order})
         assert len({s['sequence'] for s in identity_samples}) >= 20
         (OUT / 'name-stability.json').write_text(json.dumps(identity_samples, ensure_ascii=False), encoding='utf8')
         jsonschema.validate(disconnected, schema)
@@ -276,7 +287,6 @@ async def main():
         assert all(p['presence_status'] == 'present' for p in by_id(disconnected).values())
         expected_teams = {'name:' + n: ('A' if i < 5 else 'B') for i, n in enumerate(expected_names)}
         assert {k: p['team'] for k, p in by_id(disconnected).items()} == expected_teams
-        assert [p['team'] for p in disconnected['players']] == ['A'] * 5 + ['B'] * 4
         # Synthetic compaction of REAL scoreboard pixels: second blue player
         # departs, remaining rows shift up, empty slot moves to the bottom.
         original = cv2.imread(str(ROOT / 'tests/data/interruptions/disconnected.png'))
@@ -334,13 +344,13 @@ async def main():
         for _ in range(100):
             await asyncio.sleep(.2)
             game_pause = await state()
-            if (game_pause.get('game_paused') and game_pause['players'][0]['hero'] == 'moira'
-                    and game_pause['players'][6]['hero'] == 'junkrat'
-                    and 'hero' not in game_pause['players'][6]['stale_fields']): break
+            if (game_pause.get('game_paused') and by_id(game_pause)['name:支援1']['hero'] == 'moira'
+                    and by_id(game_pause)['name:输出3']['hero'] == 'junkrat'
+                    and 'hero' not in by_id(game_pause)['name:输出3']['stale_fields']): break
         assert game_pause['panel_visible'] and game_pause['game_paused'], game_pause
         assert len(game_pause['players']) == 9 and set(by_id(game_pause)) == named_ids
-        assert by_id(game_pause)['name:重装1']['presence_status'] == 'unconfirmed' and 'stats.damage' in game_pause['players'][4]['stale_fields']
-        assert game_pause['players'][6]['hero'] == 'junkrat' and 'hero' not in game_pause['players'][6]['stale_fields']
+        assert by_id(game_pause)['name:重装1']['presence_status'] == 'unconfirmed' and 'stats.damage' in by_id(game_pause)['name:重装1']['stale_fields']
+        assert by_id(game_pause)['name:输出3']['hero'] == 'junkrat' and 'hero' not in by_id(game_pause)['name:输出3']['stale_fields']
         jsonschema.validate(game_pause, schema)
         (OUT / 'interruption-obs-state.json').write_text(json.dumps(game_pause,ensure_ascii=False,indent=2),encoding='utf8')
         await request('SetSourceFilterSettings', sourceName='Fixture', filterName='Analyzer', filterSettings={'enabled': False})

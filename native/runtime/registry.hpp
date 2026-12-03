@@ -33,6 +33,7 @@ private:
     qint64 captured = -1;
     QString source;
     ResetToken reset;
+    void resetSession();
   };
   mutable QMutex mutex_;
   QMap<QString, Entry> entries_;

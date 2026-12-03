@@ -47,16 +47,9 @@ int main(int argc, char **argv) {
               result.players[9].toObject()["slot_status"] == "empty",
           "scaled pause and vacancy " + QString::number(scale));
   }
-  auto raw = names.read(base.names[0], {});
-  auto fallback = names.read(base.names[0], {"Leave", "Shy", "Insane"});
-  check(!raw.id.isEmpty() && fallback.id == raw.id,
-        "real screenshot OCR falls back with unrelated roster");
-  check(owcs::resolveName("XINSANE", {"INSANE"}).name == "INSANE", "fuzzy match remains preferred");
-  check(owcs::resolveName("PlayerX", {"PlayerA", "PlayerB"}).name == "PlayerX",
-        "ambiguous roster falls back");
-  check(owcs::resolveName("Unknown", {"Leave"}).name == "Unknown", "unlisted name preserved");
-  check(owcs::resolveName(QStringLiteral("等待玩家"), {}).name.isEmpty(),
-        "reserved vacancy never becomes player");
+  check(names.read(base.names[0], {}).id.isEmpty() &&
+            names.read(base.names[0], {"Leave", "Shy", "Insane"}).id.isEmpty(),
+        "empty and unrelated rosters never publish raw OCR");
   owcs::State similar("similar-name-isolation");
   similar.update(base, "test", 0, 0);
   similar.update(base, "test", 200, 0);
@@ -91,10 +84,146 @@ int main(int argc, char **argv) {
       QStringLiteral("输出2"), QStringLiteral("重装1"), QStringLiteral("支援3"),
       QStringLiteral("输出3"), QStringLiteral("输出4"), QStringLiteral("重装2")};
   for (int row = 0; row < 9; ++row)
-    check(names.read(base.names[row], {"Leave", "800", "Insane"}).id == botNames[row],
+    check(names.read(base.names[row], botNames).id == botNames[row],
           "exact bot OCR without hallucinated suffix " + QString::number(row));
   const QStringList realNames{"ALPHARI", "EZHAN", "LENGSA", "MAG",    "RECALL",
                               "800",     "DAMO",  "IR1S",   "INSANE", "VICTORIA"};
+  const QStringList matchRoster{"Shy",     "Shu",    "KSG",  "Max",       "Mag",
+                                "Leave",   "Lengsa", "Sley", "TOPDRAGON", "HeeSang",
+                                "Stalk3r", "Qloud",  "Nico", "Viol2t"};
+  const auto titleCrops = args[2] + "/../names/guangzhou/";
+  const auto ksg = owcs::readImage(titleCrops + "ksg-ilios.png");
+  const auto shy = owcs::readImage(titleCrops + "shy-esperanca.png");
+  const auto max = owcs::readImage(titleCrops + "max-kings-row.png");
+  check(names.read(ksg, matchRoster).id == "KSG",
+        "tournament roster recovers short ID above Puddle Stomper");
+  check(names.read(shy, matchRoster).id == "Shy" && names.read(max, matchRoster).id == "Max",
+        "Guangzhou Shy and Max name crops");
+  const auto aatlis = owcs::readImage(titleCrops + "ksg-aatlis.png");
+  check(names.read(aatlis, matchRoster).id == "KSG", "KSG recovered on second tournament map");
+  auto similarRoster = matchRoster;
+  similarRoster.replace(similarRoster.indexOf("Nico"), "KSH");
+  check(names.read(aatlis, similarRoster).id.isEmpty(),
+        "two plausible endings on the actual KSG title crop stay unconfirmed");
+  QJsonObject tournamentSequences;
+  auto replay = [&](QString file, QString expected, int frames, int minimumCorrect) {
+    auto strip = owcs::readImage(titleCrops + file + "-sequence.png");
+    check(strip.cols == 174 && strip.rows == 34 * frames, file + " complete 5 fps name sequence");
+    if (strip.cols != 174 || strip.rows != 34 * frames)
+      return;
+    auto frame = base;
+    owcs::State state(file);
+    int correct = 0, wrong = 0, firstConfirmed = -1, gaps = 0;
+    for (int i = 0; i < frames; ++i) {
+      const auto time = i * 200;
+      frame.names[0] = strip.rowRange(i * 34, (i + 1) * 34);
+      const auto match = names.read(frame.names[0], matchRoster);
+      correct += match.id == expected;
+      wrong += !match.id.isEmpty() && match.id != expected;
+      state.update(frame, "fixture", time, 0);
+      if (state.needsName(0, time))
+        state.name(0, match, time);
+      const auto players =
+          owcs::publicState(state.snapshot(frame, "fixture", time, 0))["players"].toArray();
+      if (players.size() == 1 && players.first().toObject()["display_name"] == expected &&
+          players.first().toObject()["presence_status"] == "present") {
+        if (firstConfirmed < 0)
+          firstConfirmed = i;
+      } else if (firstConfirmed >= 0 || !players.isEmpty()) {
+        ++gaps;
+      }
+    }
+    check(correct >= minimumCorrect && wrong == 0, file + " short ID matches on individual crops");
+    check(firstConfirmed >= 0 && firstConfirmed < 5 && gaps == 0, file + " stable public identity");
+    tournamentSequences[file] = QJsonObject{{"frames", frames},
+                                            {"correct", correct},
+                                            {"wrong", wrong},
+                                            {"pending", frames - correct - wrong},
+                                            {"first_confirmed_frame", firstConfirmed + 1},
+                                            {"identity_gaps", gaps}};
+  };
+  replay("shy-esperanca", "Shy", 96, 96);
+  replay("max-kings-row", "Max", 75, 75);
+  replay("ksg-ilios", "KSG", 88, 88);
+  replay("ksg-aatlis", "KSG", 88, 76);
+  {
+    owcs::State sequence("short-name-stability");
+    auto frame = base;
+    frame.names[0] = shy;
+    frame.names[1] = ksg;
+    frame.names[2] = max;
+    const QJsonArray ids{"name:shy", "name:ksg", "name:max"};
+    auto match = [&](QString text) {
+      owcs::NameReading read{text, .98, std::vector<float>(text.size(), .98f)};
+      return owcs::matchNameReadings(read, read, matchRoster);
+    };
+    qint64 t = 0;
+    auto step = [&](QString a, QString b, QString c) {
+      sequence.update(frame, "fixture", t += 200, 0);
+      sequence.name(0, match(a), t);
+      sequence.name(1, match(b), t);
+      sequence.name(2, match(c), t);
+      return owcs::publicState(sequence.snapshot(frame, "fixture", t, 0));
+    };
+    for (int i = 0; i < 5; ++i)
+      step("5HY", "KSGX", "MXA");
+    const QStringList shyReads{"SHY", "SHX", "5HY", "SXHY"};
+    const QStringList ksgReads{"KSGX", "KSC", "KSG", "KZSG"};
+    const QStringList maxReads{"M4X", "MAK", "MXA", "MAX"};
+    for (int i = 0; i < 60; ++i) {
+      auto current = step(shyReads[i % 4], ksgReads[i % 4], maxReads[i % 4]);
+      check(test::ids(current) == ids &&
+                test::player(current, "name:shy")["presence_status"] == "present" &&
+                test::player(current, "name:ksg")["presence_status"] == "present" &&
+                test::player(current, "name:max")["presence_status"] == "present",
+            "correct, corrupted and ambiguous readings retain all three identities and positions " +
+                QString::number(i));
+    }
+    for (int i = 0; i < 6; ++i) {
+      const auto current = step("5HU", "KSG", "MAX");
+      check(test::ids(current) == ids &&
+                test::player(current, "name:shy")["presence_status"] == "present",
+            "a fuzzy rival cannot replace or hide an unchanged Shy nameplate");
+    }
+    const auto originalRow = frame.players[0].toObject();
+    auto temporaryRow = originalRow, temporaryStats = originalRow["stats"].toObject();
+    temporaryStats["damage"] = 12345;
+    temporaryRow["stats"] = temporaryStats;
+    for (int i = 0; i < 4; ++i) {
+      if (i == 1)
+        frame.players[0] = temporaryRow;
+      const auto current = step("SHU", "KSG", "MAX");
+      const auto owner = test::player(current, "name:shy");
+      check(test::ids(current) == ids && owner["presence_status"] == "present" &&
+                owner["stats"].toObject()["damage"] == originalRow["stats"].toObject()["damage"] &&
+                sequence.needsName(0, t),
+            "an exact rival keeps the prior owner visible and freezes stats until verified");
+    }
+    frame.players[0] = originalRow;
+    check(test::player(step("SHY", "KSG", "MAX"), "name:shy")["presence_status"] == "present",
+          "incumbent recovers without another identity");
+    const QJsonValue previousDamage = test::player(step("SHY", "KSG", "MAX"), "name:shy")
+                                          .value("stats")
+                                          .toObject()
+                                          .value("damage");
+    frame.names[0] = base.names[1]; // Visibly different nameplate during a substitution.
+    auto row = frame.players[0].toObject(), stats = row["stats"].toObject();
+    stats["damage"] = 98765;
+    row["stats"] = stats;
+    frame.players[0] = row;
+    for (QString read : {"SHU", "SHU", "SHU", "SHU", "SHX", "SHU", "SHU", "SHU", "SHU"})
+      check(test::ids(step(read, "KSG", "MAX")) == ids,
+            "interrupted switch waits for confirmation");
+    auto replaced = step("SHU", "KSG", "MAX");
+    check(test::player(replaced, "name:shu")["presence_status"] == "present" &&
+              test::player(replaced, "name:shu")["stats"].toObject()["damage"].isNull(),
+          "five consistent replacement readings switch without inheriting damage");
+    step("SHU", "KSG", "MAX");
+    auto settled = step("SHU", "KSG", "MAX");
+    check(test::player(settled, "name:shy")["stats"].toObject()["damage"] == previousDamage &&
+              test::player(settled, "name:shu")["stats"].toObject()["damage"] == 98765,
+          "genuine switch retains old history and confirms new damage separately");
+  }
   for (auto name : realNames) {
     auto crop = owcs::readImage(args[2] + "/../names/" + name + ".png");
     check(names.read(crop, realNames).id == name, "exact OBS preview name " + name);
@@ -102,7 +231,8 @@ int main(int argc, char **argv) {
     cv::Mat textured;
     cv::copyMakeBorder(crop, textured, 0, 0, 0, 45, cv::BORDER_CONSTANT, cv::Scalar(30, 60, 100));
     cv::line(textured, {crop.cols + 3, 4}, {textured.cols - 2, 19}, {50, 90, 130}, 2);
-    check(names.read(textured, {}).id == name, "raw fallback ignores trailing background " + name);
+    check(names.read(textured, realNames).id == name,
+          "roster match ignores trailing background " + name);
   }
 
   owcs::State stable("subpixel-sequence");
@@ -203,12 +333,12 @@ int main(int argc, char **argv) {
     archived |= v.toObject()["player_id"] == "name:alpha" &&
                 v.toObject()["stats"].toObject()["damage"] == 100;
   check(archived, "departed player remains accessible after its row is replaced");
-  // New, unlisted participant fills the vacancy, starting at zero.
+  // New, rostered participant fills the vacancy, starting at zero.
   input.players[1] = firstRow;
   input.names[1] = firstName;
   damage(1, 0);
   tick();
-  confirm(1, owcs::resolveName("NewPlayer", {"Alpha", "Beta"}).name);
+  confirm(1, "NewPlayer");
   auto fresh = tick();
   check(player(fresh, 1)["display_name"] == "NewPlayer" &&
             player(fresh, 1)["stats"].toObject()["damage"].isNull(),
@@ -276,7 +406,7 @@ int main(int argc, char **argv) {
     return owcs::publicState(compacting.update(current, "test", t, 0));
   };
   auto identify = [&](int row, int person) {
-    for (int n = 0; n < 3; ++n)
+    for (int n = 0; n < 5; ++n)
       compacting.name(row, {"Person" + QString::number(person), .99}, ++t);
   };
   auto named = [](const QJsonObject &s, int person) {
@@ -477,8 +607,10 @@ int main(int argc, char **argv) {
   check(clearedNamed["players"].toArray().isEmpty() &&
             clearedNamed["session_id"] != initialNamed["session_id"],
         "reset clears the named registry and order together");
-  std::cout << QJsonDocument(
-                   QJsonObject{{"checks", checks}, {"failures", errors.size()}, {"errors", errors}})
+  std::cout << QJsonDocument(QJsonObject{{"checks", checks},
+                                         {"failures", errors.size()},
+                                         {"errors", errors},
+                                         {"tournament_sequences", tournamentSequences}})
                    .toJson()
                    .toStdString();
   return errors.isEmpty() ? 0 : 1;

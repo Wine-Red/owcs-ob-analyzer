@@ -4,15 +4,18 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <numeric>
 #include <onnxruntime_cxx_api.h>
 #include <opencv2/imgproc.hpp>
 #include <stdexcept>
+#include <string_view>
 #include <windows.h>
 
 namespace owcs {
 static QString normalize(QString s) {
+  static const QRegularExpression ignored("[\\s\\p{Cc}\\p{Cf}]");
   s = s.normalized(QString::NormalizationForm_KC);
-  s.remove(QRegularExpression("[\\s\\p{Cc}\\p{Cf}]"));
+  s.remove(ignored);
   while (!s.isEmpty() && QString("|[]{}()<>《》【】").contains(s.front()))
     s.remove(0, 1);
   while (!s.isEmpty() && QString("|[]{}()<>《》【】").contains(s.back()))
@@ -33,11 +36,17 @@ namespace {
 double substitution(char32_t a, char32_t b) {
   if (a == b)
     return 0;
-  for (const auto &group : {QStringLiteral("0o"), QStringLiteral("1il"), QStringLiteral("5s"),
-                            QStringLiteral("2z"), QStringLiteral("8b")})
-    if (a <= 127 && b <= 127 && group.contains(QChar(ushort(a))) &&
-        group.contains(QChar(ushort(b))))
+  if (a > 127 || b > 127)
+    return 1;
+  auto bothIn = [&](std::string_view group) {
+    return group.find(char(a)) != group.npos && group.find(char(b)) != group.npos;
+  };
+  for (auto group : {"0o", "1il", "5s", "2z", "8b"})
+    if (bothIn(group))
       return .15;
+  for (auto group : {"!1il", "q0o", "d0o"})
+    if (bothIn(group))
+      return .4;
   return 1;
 }
 double distance(const QString &a, const QString &b) {
@@ -57,59 +66,117 @@ double distance(const QString &a, const QString &b) {
   return d.back().back();
 }
 } // namespace
-RosterMatch resolveRoster(const QString &text, const QStringList &roster) {
-  const auto name = normalize(text), key = name.toCaseFolded();
-  const int length = key.toUcs4().size();
-  if (!length || length > 32)
-    return {};
-  if (roster.isEmpty())
-    return {name, 1};
-  QStringList exact;
-  for (const auto &entry : roster)
-    if (normalize(entry).toCaseFolded() == key)
-      exact.append(entry);
-  if (!exact.isEmpty())
-    return exact.size() == 1 ? RosterMatch{exact.front(), 1} : RosterMatch{};
-  RosterMatch best;
-  double runner = 0;
-  int bestLength = 0;
-  for (const auto &entry : roster) {
-    auto candidate = normalize(entry).toCaseFolded();
-    int n = candidate.toUcs4().size(), longest = std::max(n, length),
-        shortest = std::min(n, length);
-    if (!n || n > 32 || shortest < longest * .75 ||
-        std::abs(n - length) > (shortest < 9    ? 1
-                                : shortest < 13 ? 2
-                                                : 3))
-      continue;
-    double score = 1 - distance(key, candidate) / longest;
-    if (score > best.score) {
-      runner = best.score;
-      best = {entry, score};
-      bestLength = shortest;
-    } else
-      runner = std::max(runner, score);
-  }
-  // Short IDs have very little evidence: only near-identical glyph readings pass.
-  // Longer IDs can tolerate omissions, substitutions and adjacent transpositions.
-  double threshold = bestLength <= 3 ? .90 : bestLength == 4 ? .80 : bestLength < 9 ? .78 : .76;
-  double margin = bestLength <= 3 ? .15 : bestLength <= 5 ? .12 : .08;
-  return best.score >= threshold && best.score - runner >= margin ? best : RosterMatch{};
-}
-QString matchRoster(const QString &text, const QStringList &roster) {
-  return resolveRoster(text, roster).name;
-}
 bool isEmptySlotName(const QString &text) {
   const auto key = normalize(text).toCaseFolded();
   return key == QStringLiteral("等待玩家") || key == "waitingforplayer" ||
          key == "waitingforplayers";
 }
-RosterMatch resolveName(const QString &text, const QStringList &roster) {
-  const auto name = normalize(text);
-  if (name.isEmpty() || name.toUcs4().size() > 32 || isEmptySlotName(name))
+namespace {
+struct NameEvidence {
+  double similarity, confidence;
+};
+double similarity(const QString &key, const QString &candidate, int length, int candidateLength) {
+  int longest = std::max(length, candidateLength);
+  if (std::min(length, candidateLength) < longest / 2.)
+    return 0;
+  return 1 - distance(key, candidate) / longest;
+}
+NameEvidence compareReading(const NameReading &read, const QString &key, int length,
+                            const QString &name, const QString &candidate, int candidateLength) {
+  NameEvidence full{similarity(key, candidate, length, candidateLength), read.confidence};
+  // The title can contribute stray glyphs after the handle. Only discount a
+  // single extra glyph or a weak tail. Keep the intact reading in competition.
+  if (candidateLength < 3 || read.text.size() <= name.size() ||
+      read.glyphConfidence.size() != size_t(read.text.size()))
+    return full;
+  const auto begin = read.glyphConfidence.begin(), split = begin + name.size();
+  const auto end = read.glyphConfidence.end();
+  if (end - split == 1 && candidate.back().isDigit() && read.text.back().isDigit() &&
+      key.startsWith(candidate))
+    return {0, 0}; // 8000 is not evidence for 800.
+  if (end - split > 1 && std::accumulate(split, end, 0.) / (end - split) >= .72)
+    return full;
+  const auto prefix = normalize(read.text.left(name.size())).toCaseFolded();
+  double prefixConfidence = std::accumulate(begin, split, 0.) / name.size();
+  double prefixSimilarity = similarity(prefix, candidate, prefix.toUcs4().size(), candidateLength);
+  // A noisy title can destroy the last character of a short handle as well.
+  // Use the OCR's confidence in each aligned glyph. A competing roster entry
+  // with the same legible letters receives the same evidence in the ranking.
+  if (prefix.size() == candidateLength && name.size() == candidateLength &&
+      prefix.size() == candidate.size()) {
+    int anchors = 0;
+    double anchorConfidence = 0, penalty = 0;
+    for (int i = 0; i < candidateLength; ++i) {
+      const double probability = read.glyphConfidence[i];
+      if (prefix[i] == candidate[i] && probability >= .65) {
+        ++anchors;
+        anchorConfidence += probability;
+      } else {
+        penalty +=
+            std::max(.4, probability) * substitution(prefix[i].unicode(), candidate[i].unicode());
+      }
+    }
+    if (anchors >= 2 && anchors * 2 >= candidateLength) {
+      prefixConfidence = std::max(prefixConfidence, anchorConfidence / anchors);
+      prefixSimilarity = std::max(prefixSimilarity, 1 - penalty / candidateLength);
+    }
+  }
+  // Do not explain a confident one-character suffix AND a changed letter by trimming.
+  if (prefixConfidence < .65 || (end - split == 1 && prefix != candidate) || prefixSimilarity < .75)
+    return full;
+  double score = .85 * prefixSimilarity;
+  return score > full.similarity ? NameEvidence{score, prefixConfidence} : full;
+}
+} // namespace
+Match matchNameReadings(const NameReading &a, const NameReading &b, const QStringList &roster) {
+  const auto first = normalize(a.text).toCaseFolded(), second = normalize(b.text).toCaseFolded();
+  const int n = first.toUcs4().size(), m = second.toUcs4().size();
+  if (!n || !m || n > 32 || m > 32 || isEmptySlotName(first) || isEmptySlotName(second))
     return {};
-  auto match = resolveRoster(name, roster);
-  return match.name.isEmpty() ? RosterMatch{name, 1} : match;
+  Match best;
+  double highest = 0, runner = 0;
+  int bestLength = 0;
+  QString exactA, exactB;
+  for (const auto &name : roster) {
+    const auto key = normalize(name).toCaseFolded();
+    const auto characters = key.toUcs4();
+    const int length = characters.size();
+    if (!length || length > 32 || isEmptySlotName(key) ||
+        std::none_of(characters.begin(), characters.end(),
+                     [](auto c) { return QChar::isLetterOrNumber(c); }))
+      continue;
+    if (first == key) {
+      if (!exactA.isEmpty())
+        return {};
+      exactA = name;
+    }
+    if (second == key)
+      exactB = name;
+    auto left = compareReading(a, first, n, name, key, length);
+    auto right = compareReading(b, second, m, name, key, length);
+    double score = (left.similarity + right.similarity) / 2.;
+    if (score > highest) {
+      runner = highest;
+      highest = score;
+      bestLength = length;
+      double confidence = (left.confidence + right.confidence) / 2.;
+      bool supported = std::min(left.similarity, right.similarity) >= .55 &&
+                       std::min(left.confidence, right.confidence) >= .5 && confidence >= .60;
+      best = {name, supported ? std::min({confidence, score, .85}) : 0.};
+    } else
+      runner = std::max(runner, score);
+  }
+  if (!exactA.isEmpty() && !exactB.isEmpty()) {
+    if (exactA != exactB)
+      return {};
+    if (std::min(a.confidence, b.confidence) >= .72)
+      return {exactA, std::min(a.confidence, b.confidence)};
+  }
+  // Short names need a larger lead. Each non-exact result also goes through
+  // the state's five-observation confirmation before gaining a player ID.
+  const double minimum = bestLength <= 2 ? .90 : bestLength == 3 ? .66 : .70;
+  const double margin = bestLength <= 3 ? .14 : bestLength <= 5 ? .11 : .08;
+  return best.confidence > 0 && highest >= minimum && highest - runner >= margin ? best : Match{};
 }
 struct NameReader::Impl {
   Ort::Env env{nullptr};
@@ -147,7 +214,7 @@ struct NameReader::Impl {
     characters.prepend("blank");
     characters.append(" ");
   }
-  Match infer(const cv::Mat &image) {
+  NameReading infer(const cv::Mat &image) {
     int width = std::max(320, int(48. * image.cols / image.rows)),
         rw = std::min(width, int(std::ceil(48. * image.cols / image.rows)));
     cv::Mat resized;
@@ -172,24 +239,27 @@ struct NameReader::Impl {
     const float *values = result[0].GetTensorData<float>();
     int prior = -1, count = 0;
     double sum = 0;
-    QString text;
+    NameReading reading;
     for (int64_t i = 0; i < dims[1]; i++) {
       auto row = values + i * dims[2];
       int index = int(std::max_element(row, row + dims[2]) - row);
       if (index != 0 && index != prior && index < characters.size()) {
-        text += characters[index];
+        const auto &glyph = characters[index];
+        reading.text += glyph;
+        reading.glyphConfidence.insert(reading.glyphConfidence.end(), glyph.size(), row[index]);
         sum += row[index];
         count++;
       }
       prior = index;
     }
-    return {normalize(text), count ? sum / count : 0};
+    reading.confidence = count ? sum / count : 0;
+    return reading;
   }
 };
 NameReader::NameReader(const QString &dir) : impl_(std::make_unique<Impl>(dir)) {}
 NameReader::~NameReader() = default;
 Match NameReader::read(const cv::Mat &image, const QStringList &roster) {
-  if (image.empty())
+  if (image.empty() || roster.isEmpty())
     return {};
   // The scoreboard is translucent. Feeding the entire colored name cell to
   // OCR lets background texture become extra characters after short names.
@@ -205,19 +275,9 @@ Match NameReader::read(const cv::Mat &image, const QStringList &roster) {
   cv::cvtColor(tight, foreground, cv::COLOR_GRAY2BGR);
   cv::bitwise_not(foreground, inverse);
   auto a = impl_->infer(foreground);
-  if (a.confidence < .72 || a.id.isEmpty() || a.id.size() > 32)
+  if (a.text.isEmpty())
     return {};
   auto b = impl_->infer(inverse);
-  auto matchedA = resolveName(a.id, roster), matchedB = resolveName(b.id, roster);
-  a.id = matchedA.name;
-  b.id = matchedB.name;
-  a.confidence = std::min(a.confidence, matchedA.score);
-  b.confidence = std::min(b.confidence, matchedB.score);
-  if (a.id.toCaseFolded() != b.id.toCaseFolded() || b.confidence < .72)
-    return {};
-  bool valid = false;
-  for (auto c : a.id)
-    valid |= c.isLetterOrNumber();
-  return valid ? Match{a.id, std::min(a.confidence, b.confidence)} : Match{};
+  return matchNameReadings(a, b, roster);
 }
 } // namespace owcs

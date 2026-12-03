@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
       state.update(frame, "fixture", ++now, 0);
   };
   auto identify = [&](const QString &name) {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 5; ++i)
       state.name(1, {name, .99}, ++now);
   };
   observe(observation, 5);
@@ -120,6 +120,16 @@ int main(int argc, char **argv) {
   registry.publish("clear-a", seeded, intermediate.generation);
   check(owcs::publicState(registry.state("clear-a"))["players"].toArray().isEmpty(),
         "repeated clicks reject every superseded generation");
+  const auto beforeStrict = registry.resetToken("clear-b").generation;
+  registry.setRoster({"Alpha", "Gamma"});
+  registry.publish("clear-b", seeded, beforeStrict);
+  check(owcs::publicState(registry.state("clear-b"))["players"].toArray().isEmpty() &&
+            registry.resetToken("clear-b").lastSessionReset > beforeStrict,
+        "changing the match roster clears history and rejects in-flight identities");
+  const auto afterStrict = registry.resetToken("clear-b").generation;
+  registry.setRoster({"Alpha", "Gamma"});
+  check(registry.resetToken("clear-b").generation == afterStrict,
+        "saving unchanged roster preserves session");
   registry.remove("clear-a");
   registry.remove("clear-b");
 
@@ -181,6 +191,33 @@ int main(int argc, char **argv) {
     check(test::physicalPlayer(registry.state("clear-worker"), 0)["stats"].toObject()["damage"] ==
               4350,
           "newly confirmed data repopulates normally");
+
+    // Drive the normal worker with a nine-player panel and only three listed players.
+    const QStringList supportNames{QStringLiteral("支援1"), QStringLiteral("支援2"),
+                                   QStringLiteral("支援3")};
+    registry.setRoster(supportNames);
+    settings.names = true;
+    engine.configure(settings);
+    auto occupied = owcs::readImage(args[2] + "/../interruptions/disconnected.png");
+    cv::cvtColor(occupied, bgra, cv::COLOR_BGR2BGRA);
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    QJsonArray people;
+    for (int i = 0; i < 30 && people.size() < supportNames.size(); ++i) {
+      if (!tick())
+        break;
+      people = owcs::publicState(registry.state("clear-worker"))["players"].toArray();
+    }
+    QStringList confirmed;
+    for (const auto &person : people)
+      confirmed << person.toObject()["display_name"].toString();
+    confirmed.sort();
+    check(confirmed == supportNames,
+          "worker only publishes configured names from a mixed roster panel");
+    registry.setRoster({});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    check(tick() &&
+              owcs::publicState(registry.state("clear-worker"))["players"].toArray().isEmpty(),
+          "worker cannot restore free OCR identities in empty roster-only mode");
   }
   std::cout << QJsonDocument(
                    QJsonObject{{"checks", checks}, {"failures", errors.size()}, {"errors", errors}})

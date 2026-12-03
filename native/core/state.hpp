@@ -34,6 +34,10 @@ struct Player {
   qint64 nameVerified = -1;
   bool heroPending = false;
   int generation = 0;
+  bool verifyingReplacement() const {
+    return pendingName.value.isString() && pendingName.candidate.isString() &&
+           pendingName.value != pendingName.candidate;
+  }
 };
 class State {
 public:

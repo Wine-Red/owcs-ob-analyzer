@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
   s = tick();
   check(perk(s, 2)["id"] == "Synthetic Alternative",
         "memory follows confirmed identity across rows");
-  for (int i = 0; i < 3; ++i)
+  for (int i = 0; i < 5; ++i)
     state.name(1, {"Beta", .99}, ++now);
   s = tick();
   check(perk(s, 1)["id"] != "Synthetic Alternative", "replacement player cannot inherit memory");

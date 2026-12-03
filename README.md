@@ -8,10 +8,12 @@ Windows x64 原生 OBS 插件，自动识别守望先锋 OB 计分板中的选�
 
 适用 Windows 10/11 x64、OBS Studio 30.0 及以上。
 
-1. 从 [Releases](https://github.com/Wine-Red/owcs-ob-analyzer/releases/latest) 下载 `OWCS-OB-Analyzer-OBS-0.6.2-windows-x64.zip` 并解压。
+1. 从 [Releases](https://github.com/Wine-Red/owcs-ob-analyzer/releases/latest) 下载 `OWCS-OB-Analyzer-OBS-0.6.3-windows-x64.zip` 并解压。
 2. 退出 OBS，将安装包中的 `obs-plugins` 和 `data` 文件夹复制到 OBS 安装根目录，与原目录合并；也可执行包内 `Install.ps1`。
 3. **每次以管理员身份启动 OBS**。
 4. 在视频源的“滤镜 → 效果滤镜”中添加“OWCS 观战数据识别”，在“停靠窗口”菜单打开“OWCS 观战数据”。
+
+0.6.3 起仅确认名单内选手。请在停靠面板打开 **选手名单**，填入本场双方选手及替补后保存。空名单或姓名无法确认时不会创建选手记录。
 
 本机观战可在滤镜属性中开启“自动按住 Tab”，切回游戏后使用。默认数据接口为 `http://127.0.0.1:8765/v1/state`。
 

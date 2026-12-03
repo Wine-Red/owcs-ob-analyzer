@@ -12,10 +12,10 @@ QJsonObject rosterRegression(const QString &dir) {
     if (!ok)
       failures.append(label);
   };
-  using owcs::matchRoster;
+  using test::matchRoster;
   check(matchRoster("LIP", {"Lip", "Leave"}) == "Lip", "exact short ID wins");
   check(matchRoster("L1P", {"LIP"}) == "LIP", "short ID confusable glyph");
-  check(matchRoster("LXP", {"LIP"}).isEmpty(), "short ID arbitrary substitution rejected");
+  check(matchRoster("LXP", {"LIP"}) == "LIP", "short ID unique substitution");
   check(matchRoster("Sh", {"Shu", "Shy"}).isEmpty(), "short truncation ambiguous");
   check(matchRoster("Leavc", {"Leave", "Landon"}) == "Leave", "five character near match");
   check(matchRoster("FunnyAstr", {"FunnyAstro", "UltraViolet"}) == "FunnyAstro", "long omission");
@@ -25,6 +25,65 @@ QJsonObject rosterRegression(const QString &dir) {
   check(matchRoster("CHORONG", {"CH0R0NG"}) == "CH0R0NG", "multiple confusable glyphs");
   check(matchRoster("PlayerX", {"PlayerA", "PlayerB"}).isEmpty(), "near tie abstains");
   check(matchRoster("Fun", {"FunnyAstro"}).isEmpty(), "short prefix cannot match long name");
+  auto reading = [](const QString &text) {
+    return owcs::NameReading{text, .98, std::vector<float>(text.size(), .98f)};
+  };
+  auto strict = [&](QString a, QString b, QStringList pool) {
+    return owcs::matchNameReadings(reading(a), reading(b), pool).id;
+  };
+  check(strict("KSGX", "KSGX", {"Ksg", "Nico"}) == "Ksg", "one trailing glyph on short ID");
+  check(strict("KSG1", "KSG1", {"Ksg", "Nico"}) == "Ksg", "stray digit after an alphabetic ID");
+  check(strict("KSG", "KSGX", {"Ksg"}) == "Ksg", "exact and contaminated passes agree");
+  check(strict("KSGX", "KSGX", {"KSG", "Ksgx"}) == "Ksgx", "longer exact ID wins");
+  check(strict("KSG", "KSGX", {"KSG", "KSGX"}).isEmpty(), "conflicting exact IDs abstain");
+  check(strict("KSGX", "KSGX", {"KSG", "KSGY"}).isEmpty(), "shared roster stem abstains");
+  check(strict("KSGX", "KSGX", {"KSHX", "KSG"}).isEmpty(), "similar full-length rival abstains");
+  check(strict("KSGAMING", "KSGAMING", {"KSG"}).isEmpty(), "confident longer ID is not shortened");
+  check(strict("8000", "8000", {"800"}).isEmpty(), "numbered short IDs are not shortened");
+  check(strict("KSX", "KSX", {"KS"}).isEmpty(), "two letters cannot absorb a suffix");
+  check(strict("KSGX", "NSGX", {"KSG"}).isEmpty(), "both passes must support prefix");
+  check(strict("Mystery", "Mystery", {"KSG"}).isEmpty(), "strict mode rejects unknown");
+  check(strict("KSG", "KSG", {}).isEmpty(), "empty strict roster cannot publish a player");
+  check(strict("ALPHAR!", "ALPHARI", {"Alphari"}) == "Alphari",
+        "terminal I mistaken for punctuation");
+  const QStringList pool{"KSG",     "Nico",   "Qloud",   "Sley",      "TOPDRAGON", "Qki", "CH0R0NG",
+                         "HeeSang", "JunBin", "Stalk3r", "vigilante", "LIP",       "Shu", "Finn"};
+  check(strict("KSC", "KSC", pool) == "KSG", "three-letter ID with unique substitution");
+  check(strict("HEESNG", "HEESXNG", pool) == "HeeSang", "omission and middle substitution");
+  check(strict("JUNBBIN", "JUBNIN", pool) == "JunBin", "extra glyph and adjacent transposition");
+  check(strict("TOPORAGON", "TOPDRAG0N", pool) == "TOPDRAGON", "independent noisy full readings");
+  check(strict("SXU", "SXU", {"Shu", "Sku"}).isEmpty(), "similar three-glyph candidates tie");
+  check(strict("SXU", "SKU", {"Shu", "Sku"}) == "Sku",
+        "second reading resolves first reading's tie");
+  const QStringList shortPool{"Shy",     "Shu",    "KSG",  "Max",       "Mag",
+                              "Leave",   "Lengsa", "Sley", "TOPDRAGON", "HeeSang",
+                              "Stalk3r", "Qloud",  "Nico", "Viol2t"};
+  QJsonObject shortNames;
+  for (QString name : {"Shy", "KSG", "Max"}) {
+    QStringList errors;
+    for (int i = 0; i < name.size(); ++i) {
+      errors << QString(name).replace(i, 1, "Z") << QString(name).remove(i, 1);
+      if (i + 1 < name.size())
+        errors << QString(name).replace(i, 2, QString(name[i + 1]) + name[i]);
+    }
+    for (int i = 0; i <= name.size(); ++i)
+      errors << QString(name).insert(i, "Z");
+    int correct = 0, pending = 0, wrong = 0;
+    for (const auto &error : errors) {
+      const auto matched = strict(error, error, shortPool);
+      if (matched == name)
+        ++correct;
+      else if (matched.isEmpty())
+        ++pending;
+      else
+        ++wrong;
+      check(strict(name, error, shortPool) == name, name + " complementary readings: " + error);
+    }
+    check(wrong == 0 && correct >= 9, name + " isolated short-name corruption");
+    shortNames[name] = QJsonObject{{"correct", correct}, {"pending", pending}, {"wrong", wrong}};
+  }
+  check(strict("SHX", "SHX", shortPool).isEmpty(), "Shy and Shu ambiguous ending");
+  check(strict("MAK", "MAK", shortPool).isEmpty(), "Max and Mag ambiguous ending");
   check(matchRoster("FreeAgent", {"Leave", "Shy"}).isEmpty(), "unrelated names abstain");
   check(matchRoster(QStringLiteral("选手甲"), {QStringLiteral("选手甲"), "Leave"}) ==
             QStringLiteral("选手甲"),
@@ -94,6 +153,7 @@ QJsonObject rosterRegression(const QString &dir) {
   check(registry.roster() == QStringList{"Leave", "Shy"}, "one shared pool independent of team");
   registry.setRoster({});
   return {{"checks", checks},
+          {"short_name_corruptions", shortNames},
           {"failures", failures.size()},
           {"errors", failures},
           {"fixture_names", QJsonArray::fromStringList(sorted)}};

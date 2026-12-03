@@ -83,6 +83,10 @@ def main():
         'alerts_enabled': False, 'auth_required': False, 'first_load': False,
         'server_enabled': True, 'server_port': args.websocket_port}))
     write('plugin_config/owcs-ob-analyzer/settings.json', json.dumps({'port': args.api_port, 'lan': False}))
+    # The image-source suite switches between three recorded matches in this portable instance.
+    rosters = json.loads((ROOT / 'tests/data/scoreboard/fixture-rosters.json').read_text(encoding='utf8'))
+    fixture_names = [name for team_list in rosters.values() for name in team_list]
+    write('plugin_config/owcs-ob-analyzer/roster.json', json.dumps({'names': fixture_names}, ensure_ascii=False))
     (host / 'portable_mode.txt').touch()
     (host / 'disable_updater').touch()
     output = host / 'verification'

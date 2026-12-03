@@ -70,7 +70,6 @@ void Engine::run() {
     Recognizer reader(assets_);
     std::unique_ptr<NameReader> names;
     State state(id_);
-    QStringList roster;
     int nameRow = 0;
     unsigned previousGeneration = generation_;
     quint64 previousReset = 0;
@@ -113,11 +112,7 @@ void Engine::run() {
       // A queued pre-click frame cannot seed cleared fields.
       if (captured <= reset.after)
         continue;
-      const auto currentRoster = Registry::instance().roster();
-      if (roster != currentRoster) {
-        state.reset();
-        roster = currentRoster;
-      }
+      const auto roster = Registry::instance().roster();
       if (gen != previousGeneration) {
         state.reset();
         previousGeneration = gen;
@@ -130,7 +125,7 @@ void Engine::run() {
       cv::cvtColor(frame, bgr, cv::COLOR_BGRA2BGR);
       auto observed = reader.detect(bgr);
       state.update(observed, source, start, monotonicMs() - start);
-      if (observed.visible && config.names) {
+      if (observed.visible && config.names && !roster.isEmpty()) {
         int checked = 0, read = 0;
         while (checked++ < 10 && read < 2) {
           int row = nameRow;

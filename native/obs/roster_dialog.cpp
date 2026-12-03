@@ -45,8 +45,8 @@ public:
     setAttribute(Qt::WA_DeleteOnClose);
     resize(720, 650);
     auto layout = new QVBoxLayout(this);
-    auto intro = new QLabel(QStringLiteral(
-        "所有选手使用同一个名单，不区分队伍。可从赛事导入，也可在下方手动添加或修改。"));
+    auto intro = new QLabel(QStringLiteral("只确认名单内的选手。请填入本场双方的选手和替补，或从赛"
+                                           "事导入后调整。名单为空时不输出选手。"));
     intro->setWordWrap(true);
     layout->addWidget(intro);
     auto searchRow = new QHBoxLayout;

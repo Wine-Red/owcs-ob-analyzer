@@ -2,6 +2,7 @@
 #include "core/names.hpp"
 #include "core/public_state.hpp"
 #include "core/state.hpp"
+#include "roster_regression.hpp"
 #include "state_view.hpp"
 
 QJsonObject stateRegression(const owcs::Observation &base) {
@@ -88,13 +89,13 @@ QJsonObject stateRegression(const owcs::Observation &base) {
   auto check = [&](QString label, bool ok) {
     record(label, QJsonValue::Null, true, ok, {}, "synthetic_sequence");
   };
-  check("roster exact takes precedence", owcs::matchRoster("F0O", {"F0o", "Foo"}) == "F0o");
-  check("roster unique confusion", owcs::matchRoster("F0O", {"Foo"}) == "Foo");
-  check("roster ambiguity abstains", owcs::matchRoster("F00", {"F0o", "Foo"}).isEmpty());
-  check("roster wrong team abstains", owcs::matchRoster("Alpha", {"Beta"}).isEmpty());
-  check("roster unique vertical glyph", owcs::matchRoster("A1pha", {"Alpha"}) == "Alpha");
-  check("no roster no guessed correction", owcs::matchRoster("F0O", {}) == "F0O");
-  check("roster duplicate case abstains", owcs::matchRoster("ALPHA", {"Alpha", "alpha"}).isEmpty());
+  check("roster exact takes precedence", test::matchRoster("F0O", {"F0o", "Foo"}) == "F0o");
+  check("roster unique confusion", test::matchRoster("F0O", {"Foo"}) == "Foo");
+  check("roster ambiguity abstains", test::matchRoster("F00", {"F0o", "Foo"}).isEmpty());
+  check("roster wrong team abstains", test::matchRoster("Alpha", {"Beta"}).isEmpty());
+  check("roster unique vertical glyph", test::matchRoster("A1pha", {"Alpha"}) == "Alpha");
+  check("no roster no guessed correction", test::matchRoster("F0O", {}).isEmpty());
+  check("roster duplicate case abstains", test::matchRoster("ALPHA", {"Alpha", "alpha"}).isEmpty());
   check("roster line parsing",
         owcs::parseRoster(" Alpha\r\n\nBeta\nAlpha") == QStringList{"Alpha", "Beta"});
 
@@ -115,7 +116,7 @@ QJsonObject stateRegression(const owcs::Observation &base) {
   };
   auto player = [](const QJsonObject &s, int row) { return test::physicalPlayer(s, row); };
   auto confirm = [&](int row, QString name) {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 5; ++i)
       moving.name(row, {name, .99}, ++clock);
   };
   damage(0, 100);
@@ -171,8 +172,8 @@ QJsonObject stateRegression(const owcs::Observation &base) {
   // A new player starts without the previous occupant's history.
   moving.name(0, {"Gamma", .99}, ++clock);
   auto newPending = tick();
-  check("text mismatch alone quarantines row",
-        player(newPending, 0)["identity_status"] == "pending");
+  check("one competing read on an unchanged nameplate preserves the current identity",
+        player(newPending, 0)["player_id"] == "name:beta" && moving.needsName(0, clock));
   confirm(0, "Gamma");
   damage(0, 0);
   auto newPlayer = tick();

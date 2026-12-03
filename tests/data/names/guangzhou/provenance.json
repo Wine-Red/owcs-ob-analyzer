@@ -1,0 +1,11 @@
+{
+  "event": "2026 OWCS World Finals, Guangzhou",
+  "note": "Name cells from the broadcast game-data panel. Times are approximate VOD offsets. Rectangles are [x, y, width, height] in the 1920x1080 source.",
+  "sequences": "Each matching -sequence.png stacks consecutive 174x34 name cells top to bottom at 5 fps around the same VOD offset. The continuous panel interval was selected using the background outside the name, independently of OCR.",
+  "crops": [
+    {"file":"ksg-ilios.png","expected":"KSG","title":"Puddle Stomper","url":"https://www.huya.com/video/play/1135262610.html","seconds":2520,"rect":[638,698,174,34]},
+    {"file":"ksg-aatlis.png","expected":"KSG","title":"Puddle Stomper","url":"https://www.huya.com/video/play/1135262610.html","seconds":3690,"rect":[638,698,174,34]},
+    {"file":"max-kings-row.png","expected":"Max","url":"https://www.huya.com/video/play/1135401354.html","seconds":3821,"rect":[636,417,174,34]},
+    {"file":"shy-esperanca.png","expected":"Shy","url":"https://www.huya.com/video/play/1135421542.html","seconds":3073,"rect":[636,481,174,34]}
+  ]
+}

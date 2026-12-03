@@ -194,9 +194,11 @@ int main(int argc, char **argv) {
         snapshot = state.update(obs, path, i * 200, 0);
       }
       if (args.contains("--names")) {
+        auto roster =
+            owcs::parseRoster(args.value(args.indexOf("--names") + 1).split(',').join('\n'));
         owcs::NameReader names(args[1]);
         for (int i = 0; i < 10; i++) {
-          auto name = names.read(obs.names[i]);
+          auto name = names.read(obs.names[i], roster);
           for (int n = 0; n < 5; n++)
             state.name(i, name, 1000);
         }
@@ -676,7 +678,8 @@ int main(int argc, char **argv) {
     state.name(0, {"PLAYER_B", .99}, 11220);
     check(board(state.update(changed, "test", 11400, 0))["identity_generation"] == 0,
           "unconfirmed different OCR name cannot reset identity");
-    state.name(0, {"PLAYER_B", .99}, 11410);
+    for (int i = 0; i < 3; ++i)
+      state.name(0, {"PLAYER_B", .99}, 11410 + i);
     reset = state.update(changed, "test", 11600, 0);
     check(board(reset)["identity_generation"] == 1 &&
               board(reset)["stats"].toObject()["damage"].isNull(),
@@ -907,9 +910,10 @@ int main(int argc, char **argv) {
     field.observe(1, .99, 800, 2, owcs::Confirmation::Nondecreasing);
     check(field.value == 0, "accept confirmed ult reset");
     owcs::NameReader names(args[1]);
-    check(names.read(obs.names[6]).id == "WINERED", "Latin OCR 1");
-    check(names.read(obs.names[8]).id == "HELLCAT", "Latin OCR 2");
-    check(names.read(cv::Mat::zeros(28, 148, CV_8UC3)).id.isEmpty(), "blank OCR rejected");
+    check(names.read(obs.names[6], {"WINERED", "HELLCAT"}).id == "WINERED", "Latin OCR 1");
+    check(names.read(obs.names[8], {"WINERED", "HELLCAT"}).id == "HELLCAT", "Latin OCR 2");
+    check(names.read(cv::Mat::zeros(28, 148, CV_8UC3), {"WINERED"}).id.isEmpty(),
+          "blank OCR rejected");
     auto lifeChecks = lifeRegression(r, path + "/../life");
     checks += lifeChecks.first;
     failures += lifeChecks.second;

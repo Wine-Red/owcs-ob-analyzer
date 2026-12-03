@@ -95,21 +95,36 @@ void State::name(int row, Match result, qint64 now) {
   if (row < 0 || row >= 10)
     return;
   auto &p = players_[row];
+  const auto prior = p.fields.value("display_name").value;
   if (p.empty || isEmptySlotName(result.id) || result.id.isEmpty() || p.currentSignature.empty()) {
+    if (prior.isString()) {
+      p.pendingName.candidate = QJsonValue::Null;
+      p.pendingName.count = 0;
+    }
     p.pendingName.observe(QJsonValue::Null, 0, now);
     return;
   }
-  auto prior = p.fields["display_name"].value;
   if (!prior.isNull() && prior.toString().toCaseFolded() == result.id.toCaseFolded())
     result.id = prior.toString();
-  if (!prior.isNull() && prior != result.id) {
+  const bool replacing = prior.isString() && prior != result.id;
+  if (replacing) {
+    const bool samePlate = Recognizer::signatureSimilarity(p.signature, p.currentSignature) >= .96;
+    if (samePlate && result.confidence < .88) {
+      // A fuzzy challenger on the same nameplate does not change the row's status.
+      p.pendingName = p.fields.value("display_name");
+      p.pendingName.candidate = QJsonValue::Null;
+      p.pendingName.count = 0;
+      return;
+    }
     if (!p.nameUncertain)
       history_[identityKey(prior.toString())] = p.fields;
-    p.textUncertain = p.nameUncertain = true;
+    if (!samePlate)
+      p.textUncertain = p.nameUncertain = true;
     clearCandidates(p.fields);
   }
-  if (!p.pendingName.observe(nullable(result.id), result.confidence, now,
-                             result.confidence >= .88 ? 3 : 5, Confirmation::Exact, 10000))
+  const int required = result.confidence >= .88 && !replacing ? 3 : 5;
+  if (!p.pendingName.observe(nullable(result.id), result.confidence, now, required,
+                             Confirmation::Exact, 10000))
     return;
   // A name cannot own two readable rows on the scoreboard. Wait until the
   // previous row is missing/rechecking; swaps are then resolved independently.
@@ -165,7 +180,7 @@ void State::name(int row, Match result, qint64 now) {
 }
 bool State::needsName(int row, qint64 now) const {
   return row >= 0 && row < 10 && !players_[row].empty && !players_[row].currentSignature.empty() &&
-         (players_[row].nameUncertain ||
+         (players_[row].nameUncertain || players_[row].verifyingReplacement() ||
           players_[row].fields.value("display_name").value.isNull() ||
           (now >= 0 && now - players_[row].nameVerified >= 5000));
 }
@@ -208,7 +223,7 @@ QJsonObject State::update(const Observation &obs, const QString &source, qint64 
         p.pendingName = Field{};
       }
       auto &f = p.fields;
-      if (p.nameUncertain) {
+      if (p.nameUncertain || p.verifyingReplacement()) {
         // No row observation can be attributed while the occupant is uncertain.
         // Preserve the last confirmed values, and break every candidate chain.
         clearCandidates(f);
